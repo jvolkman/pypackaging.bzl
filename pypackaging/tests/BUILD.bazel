@@ -1,6 +1,7 @@
 load(":test_markers.bzl", "markers_test_suite")
 load(":test_packaging_conformance.bzl", "packaging_conformance_test_suite")
 load(":test_public_api.bzl", "public_api_test_suite")
+load(":test_ranges.bzl", "ranges_test_suite")
 load(":test_requirements.bzl", "requirements_test_suite")
 load(":test_specifiers.bzl", "specifiers_test_suite")
 load(":test_tags.bzl", "tags_test_suite")
@@ -37,6 +38,10 @@ public_api_test_suite(
     name = "test_public_api",
 )
 
+ranges_test_suite(
+    name = "test_ranges",
+)
+
 packaging_conformance_test_suite(
     name = "test_packaging_conformance",
 )
@@ -47,6 +52,7 @@ test_suite(
         ":test_markers",
         ":test_packaging_conformance",
         ":test_public_api",
+        ":test_ranges",
         ":test_requirements",
         ":test_specifiers",
         ":test_tags",

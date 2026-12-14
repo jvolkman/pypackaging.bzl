@@ -9,6 +9,7 @@ load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:truth.bzl", "matching")
 load("@rules_testing//lib:util.bzl", "util")
 load("//pypackaging/private/markers:markers.bzl", "markers")
+load("//pypackaging/private/ranges:ranges.bzl", "ranges")
 
 # buildifier: disable=bzl-visibility
 load("//pypackaging/private/specifiers:specifiers.bzl", "specifiers", "try_parse_specifier")
@@ -24,6 +25,17 @@ load(
     "SET_ENV_VALUE",
     "SET_TABLE",
     "STR_CASES",
+)
+load(
+    "//pypackaging/tests/packaging_cases:range_cases.bzl",
+    "EMPTY_CLASS",
+    "FROM_BOUNDS",
+    "FULL_CLASS",
+    "RANGE_PAIRS",
+    "RANGE_SPECS",
+    "RANGE_VERSIONS",
+    "SINGLETONS",
+    "SNAPPED",
 )
 load("//pypackaging/tests/packaging_cases:tags_cases.bzl", "GET_SUPPORTED_CASES")
 load(
@@ -155,10 +167,131 @@ def _conformance_specifier_set_filter(env):
 
 _tests.append(_conformance_specifier_set_filter)
 
+# Ranges, compared with `SpecifierSet(..., prereleases=True).to_range()`.
+
+def _conformance_specifier_range(env):
+    """The range of a specifier contains the same versions as the specifier."""
+    failures = []
+    for candidate, spec, want in SPECIFIER_CASES:
+        if spec.startswith("==="):
+            continue
+        if ranges.contains(specifiers.to_range(specifiers.parse(spec)), candidate) != want:
+            failures.append("{} in range of {}: want {}".format(candidate, spec, want))
+    _expect_no_failures(env, failures)
+
+_tests.append(_conformance_specifier_range)
+
+def _check_class(failures, by_range, by_class, name, got, want):
+    """Checks that the ranges are equal exactly if `packaging` says so.
+
+    Args:
+        failures: The list to append the failure messages to.
+        by_range: A dict of the ranges seen so far to their class.
+        by_class: A dict of the classes seen so far to their range.
+        name: The name of the range in the failure messages.
+        got: The range.
+        want: The class of the range from the generated cases.
+    """
+    if by_range.setdefault(got, want) != want:
+        failures.append("{}: equal to a range of class {}, want class {}: {}".format(name, by_range[got], want, got))
+    if by_class.setdefault(want, got) != got:
+        failures.append("{}: not equal to the other range of class {}: {} != {}".format(name, want, got, by_class[want]))
+
+def _membership(failures, name, got, want, candidates):
+    """Checks the versions of RANGE_VERSIONS that are in a range.
+
+    Args:
+        failures: The list to append the failure messages to.
+        name: The name of the range in the failure messages.
+        got: The range.
+        want: A list of bools, whether each of RANGE_VERSIONS is in the range.
+        candidates: RANGE_VERSIONS, parsed.
+    """
+    for i, candidate in enumerate(candidates):
+        if ranges.contains(got, candidate) != want[i]:
+            failures.append("{} in {}: want {}".format(RANGE_VERSIONS[i], name, want[i]))
+
+def _conformance_ranges(env):
+    candidates = [version.parse(v) for v in RANGE_VERSIONS]
+    by_range = {}
+    by_class = {}
+    failures = []
+    _check_class(failures, by_range, by_class, "empty()", ranges.empty(), EMPTY_CLASS)
+    _check_class(failures, by_range, by_class, "full()", ranges.full(), FULL_CLASS)
+
+    got_ranges = []
+    rows = []
+    for spec, cls, complement_cls, is_empty, row in RANGE_SPECS:
+        got = specifiers.set_to_range(specifiers.parse_set(spec))
+        want = [c == "T" for c in row.elems()]
+        got_ranges.append(got)
+        rows.append(want)
+        _check_class(failures, by_range, by_class, spec, got, cls)
+        complement = ranges.complement(got)
+        _check_class(failures, by_range, by_class, "not " + spec, complement, complement_cls)
+        if ranges.is_empty(got) != is_empty:
+            failures.append("is_empty({}): want {}".format(spec, is_empty))
+        _membership(failures, spec, got, want, candidates)
+        _membership(failures, "not " + spec, complement, [not w for w in want], candidates)
+        if ranges.filter(got, RANGE_VERSIONS) != [v for i, v in enumerate(RANGE_VERSIONS) if want[i]]:
+            failures.append("filter({}): want the versions that are in the range".format(spec))
+
+    for v, cls, complement_cls in SINGLETONS:
+        got = ranges.singleton(v)
+        _check_class(failures, by_range, by_class, "singleton({})".format(v), got, cls)
+        _check_class(failures, by_range, by_class, "not singleton({})".format(v), ranges.complement(got), complement_cls)
+
+    for i, j, union_cls, intersection_cls, difference_cls, flags, relation in RANGE_PAIRS:
+        name = "{} and {}".format(RANGE_SPECS[i][0], RANGE_SPECS[j][0])
+        left, right = got_ranges[i], got_ranges[j]
+        left_want, right_want = rows[i], rows[j]
+        union = ranges.union(left, right)
+        intersection = ranges.intersection(left, right)
+        difference = ranges.difference(left, right)
+        _check_class(failures, by_range, by_class, "union of " + name, union, union_cls)
+        _check_class(failures, by_range, by_class, "intersection of " + name, intersection, intersection_cls)
+        _check_class(failures, by_range, by_class, "difference of " + name, difference, difference_cls)
+        _membership(failures, "union of " + name, union, [w or right_want[k] for k, w in enumerate(left_want)], candidates)
+        _membership(failures, "intersection of " + name, intersection, [w and right_want[k] for k, w in enumerate(left_want)], candidates)
+        _membership(failures, "difference of " + name, difference, [w and not right_want[k] for k, w in enumerate(left_want)], candidates)
+        got_flags = "".join(["T" if f else "F" for f in [
+            ranges.is_subset(left, right),
+            ranges.is_superset(left, right),
+            ranges.is_disjoint(left, right),
+        ]])
+        if got_flags != flags:
+            failures.append("is_subset, is_superset and is_disjoint of {}: got {}, want {}".format(name, got_flags, flags))
+        got_relation = ranges.relation(left, right)
+        if got_relation != getattr(ranges.RangeRelation, relation):
+            failures.append("relation of {}: got {}, want {}".format(name, got_relation.name, relation))
+
+    for lower, upper, include_lower, include_upper, cls, row in FROM_BOUNDS:
+        name = "from_bounds({}, {}, {}, {})".format(lower, upper, include_lower, include_upper)
+        got = ranges.from_bounds(lower, upper, include_lower = include_lower, include_upper = include_upper)
+        _check_class(failures, by_range, by_class, name, got, cls)
+        _membership(failures, name, got, [c == "T" for c in row.elems()], candidates)
+
+    for i, versions, cls in SNAPPED:
+        name = "snap_bounds({}, {})".format(RANGE_SPECS[i][0], versions)
+        _check_class(failures, by_range, by_class, name, ranges.snap_bounds(got_ranges[i], versions), cls)
+
+    _expect_no_failures(env, failures)
+
+_tests.append(_conformance_ranges)
+
 # Markers
 
 def _evaluate(marker, overrides = {}):
-    return markers.evaluate(markers.parse(marker), dict(MARKER_ENV) | overrides)
+    parsed = markers.parse(marker)
+    environment = dict(MARKER_ENV) | overrides
+    got = markers.evaluate(parsed, environment)
+
+    # A prepared environment gives the same results.
+    prepared = markers.prepare_environment(environment)
+    got_prepared = markers.evaluate_prepared(parsed, prepared)
+    if got_prepared != got:
+        return "evaluate_prepared: {}".format(got_prepared)
+    return got
 
 def _conformance_marker_evaluate(env):
     failures = []

@@ -344,7 +344,7 @@ def _test_marker_grammar_impl(env, _target):
     env.expect.that_bool(_eval("'z' not\tin os_name")).equals(True)
 
     # Deep nesting and long inputs.
-    env.expect.that_bool(_eval("(" * 500 + "os_name == 'posix'" + ")" * 500)).equals(True)
+    env.expect.that_bool(_eval("(" * 200 + "os_name == 'posix'" + ")" * 200)).equals(True)
     env.expect.that_bool(_eval(" and ".join(["os_name == 'posix'"] * 3000))).equals(True)
 
     # Extra values are normalized at every nesting level (upstream only does
@@ -399,6 +399,37 @@ def _partial(marker, environment):
     if type(result) == "bool":
         return result
     return markers.to_string(result)
+
+def _test_marker_evaluate_prepared_impl(env, _target):
+    environment = dict(_ENV, extra = "Fancy.Feature", python_full_version = "3.11.4+")
+    prepared = markers.prepare_environment(environment)
+
+    # The environment is copied, so later changes are not seen.
+    environment["os_name"] = "nt"
+    cases = [
+        ("os_name == 'posix'", True),
+        ("extra == 'fancy-feature'", True),
+        ("extra == 'fancy_feature' and python_version >= '3.11'", True),
+        ("python_full_version == '3.11.4+local'", True),
+        ("python_full_version < '3.11.4' or python_version < '3'", False),
+        ("'3.10' < python_version", True),
+    ]
+    for marker, want in cases:
+        parsed = markers.parse(marker)
+
+        # The same prepared environment can be used many times.
+        for _ in range(2):
+            env.expect.where(marker = marker).that_bool(
+                markers.evaluate_prepared(parsed, prepared),
+            ).equals(want)
+    env.expect.that_bool(markers.evaluate_prepared([], prepared)).equals(True)
+
+    # A collection of extras.
+    prepared = markers.prepare_environment(dict(_ENV, extra = ["A_b", "c"]))
+    for marker, want in [("extra == 'a-b'", True), ("extra != 'c'", False)]:
+        env.expect.where(marker = marker).that_bool(
+            markers.evaluate_prepared(markers.parse(marker), prepared),
+        ).equals(want)
 
 def _test_marker_evaluate_partial_impl(env, _target):
     # The same cases as in rules_python, where `True` is an empty string.
@@ -530,6 +561,7 @@ def _test_marker_try_parse_impl(env, _target):
     for src in [
         "os_name == or python_version and sys_platform",
         "os_name == 'a' and (python_version >= or os_name)",
+        "(" * 205 + "os_name == 'a'" + ")" * 205,
     ]:
         env.expect.where(marker = src).that_bool(
             markers.try_parse(src) == None,
@@ -586,8 +618,8 @@ def _test_marker_variables_impl(env, _target):
             markers.variables(markers.parse(src)),
         ).contains_exactly(expected).in_order()
 
-    # Deep nesting is handled iteratively.
-    deep = "(" * 500 + "extra == 'foo'" + ")" * 500
+    # Deep nesting is handled iteratively, up to upstream's limit of 200.
+    deep = "(" * 200 + "extra == 'foo'" + ")" * 200
     env.expect.that_collection(markers.variables(markers.parse(deep))).contains_exactly(["extra"])
 
 # Failure cases: (marker, environment overrides or None to only parse, expected
@@ -612,6 +644,8 @@ _FAILURES = [
     ("os_name not'a'", None, ["Expected whitespace after 'not'"]),
     ("os_name not  is 'a'", None, ["Expected 'in' after 'not'"]),
     ("os_name == 'a'andos_name == 'b'", None, ["Expected end of marker expression"]),
+    # Nesting is limited like upstream (packaging 26.4).
+    ("(" * 201 + "os_name == 'a'" + ")" * 201, None, ["Marker expression is nested more than 200 levels deep"]),
     ("platform.release == ''", None, ["Expected a marker variable or quoted string"]),
     ("os_namex == 'a'", None, ["Expected a marker variable or quoted string"]),
     ("os_name == 'a", None, ["Expected a marker variable or quoted string"]),
@@ -645,6 +679,9 @@ _FAILURES = [
     ("extra == 'a'", {"extra": ["a", 1]}, ["must be a string or a list/tuple/set of strings"]),
     ("os_name == 'a'", {"os_name": 1}, ["the left-hand side must be a string"]),
     ("'a' in extras", {"extras": ["a", 1]}, ["must contain only strings"]),
+    # Set-valued markers must not be strings (packaging 26.4).
+    ("'a' in extras", {"extras": "a"}, ["Undefined comparison: marker 'extras' must be a set"]),
+    ("'a' not in dependency_groups", {"dependency_groups": ""}, ["marker 'dependency_groups' must be a set"]),
 ]
 
 def _failure_subject_impl(ctx):
@@ -753,6 +790,7 @@ def markers_test_suite(name):
             "test_marker_to_string": _test_marker_to_string_impl,
             "test_marker_to_string_escapes": _test_marker_to_string_escapes_impl,
             "test_marker_evaluate_partial": _test_marker_evaluate_partial_impl,
+            "test_marker_evaluate_prepared": _test_marker_evaluate_prepared_impl,
             "test_format_full_version": _test_format_full_version_impl,
             "test_marker_variables": _test_marker_variables_impl,
             "test_marker_try_parse": _test_marker_try_parse_impl,

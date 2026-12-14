@@ -1,4 +1,4 @@
-"""Conformance test cases generated from `packaging==26.3`.
+"""Conformance test cases generated from `packaging==26.4`.
 
 GENERATED FILE, DO NOT EDIT. Update with:
 

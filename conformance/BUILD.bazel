@@ -31,6 +31,7 @@ py_binary(
     args = _ARGS + [
         # Relative to this directory.
         "--marker-cases=../pypackaging/tests/packaging_cases/marker_cases.bzl",
+        "--range-cases=../pypackaging/tests/packaging_cases/range_cases.bzl",
         "--tags-cases=../pypackaging/tests/packaging_cases/tags_cases.bzl",
         "--version-cases=../pypackaging/tests/packaging_cases/version_cases.bzl",
     ],
@@ -45,11 +46,13 @@ py_test(
     args = _ARGS + [
         "--check",
         "--marker-cases=$(rlocationpath {}:marker_cases.bzl)".format(_CASES),
+        "--range-cases=$(rlocationpath {}:range_cases.bzl)".format(_CASES),
         "--tags-cases=$(rlocationpath {}:tags_cases.bzl)".format(_CASES),
         "--version-cases=$(rlocationpath {}:version_cases.bzl)".format(_CASES),
     ],
     data = _DATA + [
         _CASES + ":marker_cases.bzl",
+        _CASES + ":range_cases.bzl",
         _CASES + ":tags_cases.bzl",
         _CASES + ":version_cases.bzl",
     ],

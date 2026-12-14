@@ -10,5 +10,8 @@ package(default_visibility = [
 bzl_library(
     name = "specifiers",
     srcs = ["specifiers.bzl"],
-    deps = ["//pypackaging/private/version"],
+    deps = [
+        "//pypackaging/private/ranges",
+        "//pypackaging/private/version",
+    ],
 )

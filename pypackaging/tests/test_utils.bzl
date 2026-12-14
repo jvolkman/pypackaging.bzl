@@ -172,7 +172,7 @@ def _test_parse_sdist_filename_impl(env, _target):
     env.expect.that_str(res.name).equals("foo")
     env.expect.that_str(res.version.version_str).equals("1.0")
 
-    # (filename, name, normalized version), from packaging 26.3.
+    # (filename, name, normalized version), from packaging 26.4.
     cases = [
         ("Foo_Bar-1.0.zip", "foo-bar", "1.0"),
         ("foo-bar-1.0.tar.gz", "foo-bar", "1.0"),
@@ -205,6 +205,8 @@ _INVALID_WHEEL_FILENAMES = [
     ("foo\001-1.0-py3-none-any.whl", "Invalid project name"),
     ("foo-1.0--py3-none-any.whl", "Invalid build number"),
     ("foo-1.0-abc-py3-none-any.whl", "Invalid build number"),
+    ("foo-1.0-1\n-py3-none-any.whl", "Invalid build number"),
+    ("foo-1.0-1a\nb-py3-none-any.whl", "Invalid build number"),
     ("foo-notaversion-py3-none-any.whl", "Invalid wheel filename (invalid version)"),
     ("foo-1.0.-py3-none-any.whl", "Invalid wheel filename (invalid version)"),
     ("foo-1.0-py3--any.whl", "empty component"),

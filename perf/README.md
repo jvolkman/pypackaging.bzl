@@ -13,6 +13,16 @@ workloads have the same names and inputs as the ones in `tests/perf` of
 [rules_python](https://github.com/bazel-contrib/rules_python), where these
 tools come from, so that the results can be compared.
 
+The `resolver_*` workloads are the `TimeResolverSuite` and
+`TimePubGrubSuite` benchmarks of `benchmarks/resolver.py` of `packaging`.
+`resolver_loop` filters a list of versions with specifier sets and
+`resolver_pubgrub` runs the PubGrub solver of `pubgrub.bzl` on a catalogue
+that makes it recover from several bad choices. The solver is a port of
+`benchmarks/_pubgrub.py` of `packaging` built directly on
+`pypackaging.ranges`, so it exercises `specifiers.set_to_range` and the
+`ranges` set operations (`intersection`, `union`, `complement`, `relation`,
+`is_subset`, `is_disjoint`, `contains`, and `singleton`) end to end.
+
 ## Counting the steps
 
 Bazel cannot count how many steps the Starlark interpreter executes. However,
@@ -90,27 +100,35 @@ bazel build //:bazel_benchmark_analysis \
 
 The time is of Bazel 8.5.0 on a laptop, only the ratios are meaningful.
 
-| Workload                     | Steps | Bazel, µs |
-| ---------------------------- | ----: | --------: |
-| `evaluate_long`              |  2044 |     288.5 |
-| `evaluate_long_parsed`       |   659 |      87.8 |
-| `evaluate_partial`           |   312 |      49.5 |
-| `evaluate_string`            |   125 |      19.0 |
-| `evaluate_two_strings`       |   256 |      37.3 |
-| `evaluate_version`           |   215 |      38.3 |
-| `evaluate_version_parsed`    |   120 |      20.6 |
-| `parse_long`                 |  1386 |     215.6 |
-| `requirement_parse`          |   383 |      68.4 |
-| `specifier_set_contains`     |    66 |      11.7 |
-| `specifier_set_parse`        |   146 |      26.2 |
-| `tags_get_supported`         |  1227 |     186.0 |
-| `version_is_compatible`      |    29 |       6.3 |
-| `version_is_eq_prefix`       |    24 |       5.7 |
-| `version_is_ge`              |    21 |       4.2 |
-| `version_is_lt`              |    24 |       4.0 |
-| `version_normalize`          |    46 |       9.2 |
-| `version_parse_all_segments` |   201 |      42.6 |
-| `version_parse_invalid`      |    20 |       4.0 |
-| `version_parse_pre_release`  |    96 |      17.9 |
-| `version_parse_release`      |    30 |       5.5 |
-| `wheel_filename_parse`       |   190 |      40.3 |
+| Workload                     |  Steps | Bazel, µs |
+| ---------------------------- | -----: | --------: |
+| `evaluate_long`              |   2046 |     288.5 |
+| `evaluate_long_parsed`       |    658 |      87.8 |
+| `evaluate_long_prepared`     |    636 |      82.2 |
+| `evaluate_partial`           |    312 |      49.5 |
+| `evaluate_string`            |    124 |      19.0 |
+| `evaluate_two_strings`       |    255 |      37.3 |
+| `evaluate_version`           |    214 |      38.3 |
+| `evaluate_version_parsed`    |    119 |      20.6 |
+| `evaluate_version_prepared`  |     98 |      16.3 |
+| `parse_long`                 |   1389 |     215.6 |
+| `ranges_combine`             |     55 |       9.3 |
+| `ranges_contains`            |    109 |      23.4 |
+| `ranges_is_subset`           |     37 |       5.2 |
+| `requirement_parse`          |    369 |      68.4 |
+| `resolver_loop`              |   6661 |    1276.2 |
+| `resolver_pubgrub`           | 112547 |   18971.8 |
+| `specifier_set_contains`     |     66 |      11.7 |
+| `specifier_set_parse`        |    147 |      26.2 |
+| `specifier_set_to_range`     |    178 |      23.3 |
+| `tags_get_supported`         |   1227 |     186.0 |
+| `version_is_compatible`      |     29 |       6.3 |
+| `version_is_eq_prefix`       |     24 |       5.7 |
+| `version_is_ge`              |     21 |       4.2 |
+| `version_is_lt`              |     24 |       4.0 |
+| `version_normalize`          |     46 |       9.2 |
+| `version_parse_all_segments` |    201 |      42.6 |
+| `version_parse_invalid`      |     20 |       4.0 |
+| `version_parse_pre_release`  |     96 |      17.9 |
+| `version_parse_release`      |     30 |       5.5 |
+| `wheel_filename_parse`       |    190 |      40.3 |

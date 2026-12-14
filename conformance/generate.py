@@ -29,6 +29,7 @@ from unittest import mock
 import packaging
 from packaging import _manylinux, _musllinux, tags
 from packaging.markers import InvalidMarker, Marker, UndefinedComparison
+from packaging.ranges import VersionRange
 from packaging.specifiers import InvalidSpecifier, Specifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
@@ -210,6 +211,80 @@ _EXTRA_SET_FILTER_CASES = [
     ("!=1.5", None, ["1.4", "1.6a1"]),
     ("!=1.5", None, ["1.6a1", "1.4"]),
     ("!=1.5", None, ["1.6a1", "1.5"]),
+]
+
+# Ranges: the versions that the ranges are checked with, MATRIX_VERSIONS and
+# the versions that are next to the bounds of the specifiers below.
+_EXTRA_RANGE_VERSIONS = [
+    "0.dev0",
+    "0.dev0+local",
+    "0.dev1",
+    "0a1",
+    "0",
+    "0+local",
+    "0.post0.dev0",
+    "0.post0",
+    "0.0.1",
+    "1.dev0",
+    "3.13.dev0",
+    "3.13a1.post0",
+    "3.13a2.dev0",
+    "3.13.post0.dev0",
+    "3.13.post0",
+    "3.13.post1.dev0",
+    "3.13.0.0.1.dev0",
+    "3.13.0.1",
+]
+
+# Specifier sets whose ranges are bounded by the versions that are next to a
+# bound of another specifier, or by the smallest version, `0.dev0`.
+_EXTRA_RANGE_SPECS = [
+    ">=3.9,<3.13",
+    ">=3.13,<3.13",
+    ">=2,<1",
+    "==0.*",
+    "<1",
+    "<0",
+    "<0.dev0",
+    "<0.dev1",
+    "<=0.dev0",
+    "==0.dev0",
+    ">=0.dev0",
+    ">=0.dev1",
+    ">0.dev0",
+    "!=0.dev0",
+    "<3.13.dev0",
+    ">=3.13.dev0,<3.14",
+    "<3.13.post1.dev0",
+    ">=3.13a2.dev0",
+    ">3.13a1",
+    ">=3.13.post1.dev0",
+    ">3.13.post0",
+    ">=3.13.dev1",
+    ">3.13.dev0",
+    ">=3.13.post0.dev0",
+    "<=3.13",
+    ">3.13",
+    "<=3.13,>=3.13",
+    "~=0.0",
+    ">=3.13.0rc1,!=3.13.*",
+    "!=3.12.*,!=3.13.*",
+]
+
+# The number of the random pairs of the ranges of the MATRIX specifiers, in
+# addition to every pair of the ranges of the specifiers above.
+_RANGE_RANDOM_PAIRS = 600
+
+# The bounds of `VersionRange.from_bounds`: every lower and upper bound is
+# combined with the 4 combinations of whether they are included.
+_FROM_BOUNDS_LOWER = [None, "0.dev0", "1.0", "1.0+local", "3.13rc1", "3.13"]
+_FROM_BOUNDS_UPPER = [None, "0.dev0", "1.0", "1.0+local", "1.0.post0.dev0", "3.13"]
+
+# The versions that the ranges of _EXTRA_RANGE_SPECS are snapped to.
+_SNAP_VERSIONS = [
+    ["0.dev0", "0", "1.0", "3.9", "3.12.1", "3.13rc1", "3.13", "3.14", "4"],
+    ["3.13+local", "3.13.post0", "3.13.0.1", "3.12", "1!1.0"],
+    [],
 ]
 
 # The arguments of `get_supported`: (version, platforms, impl, abis). There is
@@ -587,6 +662,153 @@ def version_cases(test_version, test_specifiers):
     )
 
 
+def _range_rows(rng, versions):
+    """Return the T/F membership of each of the versions in the range."""
+    return "".join(["T" if rng.contains(v) else "F" for v in versions])
+
+
+def range_cases():
+    """Generate the test cases for `packaging.ranges.VersionRange`.
+
+    The ranges have `prereleases=True`, which is how the Starlark ranges
+    match versions. Two ranges that `packaging` considers equal get the same
+    class, so the test can check that `==` agrees with `packaging`, which only
+    holds if every set of versions has one representation.
+    """
+    range_versions = _unique(_MATRIX_VERSIONS + _EXTRA_RANGE_VERSIONS)
+    specs = _unique([spec for spec, _ in _matrix()] + _EXTRA_RANGE_SPECS)
+
+    classes = {}
+
+    def cls(rng):
+        return classes.setdefault(rng, len(classes))
+
+    def to_range(spec):
+        return SpecifierSet(spec, prereleases=True).to_range()
+
+    empty = VersionRange.empty(prereleases=True)
+    full = VersionRange.full(admit_arbitrary=False, prereleases=True)
+    constants = "\nEMPTY_CLASS = {}\nFULL_CLASS = {}\n".format(cls(empty), cls(full))
+
+    spec_rows = []
+    for spec in specs:
+        rng = to_range(spec)
+        spec_rows.append(
+            (
+                spec,
+                cls(rng),
+                cls(rng.complement()),
+                rng.is_empty,
+                _range_rows(rng, range_versions),
+            )
+        )
+
+    singletons = []
+    for v in range_versions:
+        rng = VersionRange.singleton(v, prereleases=True)
+        singletons.append((v, cls(rng), cls(rng.complement())))
+
+    pairs = [
+        (specs.index(a), specs.index(b))
+        for a in _EXTRA_RANGE_SPECS
+        for b in _EXTRA_RANGE_SPECS
+    ]
+    rand = random.Random(440)
+    for _ in range(_RANGE_RANDOM_PAIRS):
+        pairs.append((rand.randrange(len(specs)), rand.randrange(len(specs))))
+
+    pair_rows = []
+    for i, j in _unique(pairs):
+        a, b = to_range(specs[i]), to_range(specs[j])
+        flags = "".join(
+            [
+                "T" if f else "F"
+                for f in [a.is_subset(b), a.is_superset(b), a.is_disjoint(b)]
+            ]
+        )
+        pair_rows.append(
+            (
+                i,
+                j,
+                cls(a.union(b)),
+                cls(a.intersection(b)),
+                cls(a.difference(b)),
+                flags,
+                a.relation(b).name,
+            )
+        )
+
+    from_bounds = []
+    for lower in _FROM_BOUNDS_LOWER:
+        for upper in _FROM_BOUNDS_UPPER:
+            for include_lower in [True, False]:
+                for include_upper in [True, False]:
+                    rng = VersionRange.from_bounds(
+                        lower,
+                        upper,
+                        include_lower=include_lower,
+                        include_upper=include_upper,
+                        prereleases=True,
+                    )
+                    from_bounds.append(
+                        (
+                            lower,
+                            upper,
+                            include_lower,
+                            include_upper,
+                            cls(rng),
+                            _range_rows(rng, range_versions),
+                        )
+                    )
+
+    snapped = []
+    for spec in _EXTRA_RANGE_SPECS:
+        for versions in _SNAP_VERSIONS:
+            rng = to_range(spec).snap_bounds(versions)
+            snapped.append((specs.index(spec), versions, cls(rng)))
+
+    return "".join(
+        [
+            _HEADER.format(version=packaging.__version__),
+            constants,
+            _list(
+                "RANGE_VERSIONS",
+                range_versions,
+                "The versions that the columns of the membership rows correspond to.",
+            ),
+            _list(
+                "RANGE_SPECS",
+                spec_rows,
+                "(specifier set, class, class of the complement, is_empty, T/F for each\n"
+                "# of RANGE_VERSIONS), the ranges are equal if their classes are.",
+            ),
+            _list(
+                "SINGLETONS",
+                singletons,
+                "(version, class of the singleton, class of the complement)",
+            ),
+            _list(
+                "RANGE_PAIRS",
+                pair_rows,
+                "(index of RANGE_SPECS, index of RANGE_SPECS, class of the union, class of\n"
+                "# the intersection, class of the difference, T/F for is_subset, is_superset\n"
+                "# and is_disjoint, the name of the relation)",
+            ),
+            _list(
+                "FROM_BOUNDS",
+                from_bounds,
+                "(lower, upper, include_lower, include_upper, class, T/F for each of\n"
+                "# RANGE_VERSIONS)",
+            ),
+            _list(
+                "SNAPPED",
+                snapped,
+                "(index of RANGE_SPECS, versions, class of the range snapped to them)",
+            ),
+        ]
+    )
+
+
 def _evaluate_marker(marker, env):
     """Return the result or `None` if it is an error to evaluate the marker."""
     try:
@@ -879,6 +1101,11 @@ def main(argv):
         help="The file with the marker test cases to write or check.",
     )
     parser.add_argument(
+        "--range-cases",
+        required=True,
+        help="The file with the version range test cases to write or check.",
+    )
+    parser.add_argument(
         "--tags-cases",
         required=True,
         help="The file with the tags test cases to write or check.",
@@ -896,6 +1123,7 @@ def main(argv):
             _resolve(args.test_specifiers),
         ),
         args.marker_cases: marker_cases(_resolve(args.test_markers)),
+        args.range_cases: range_cases(),
         args.tags_cases: tags_cases(),
     }
 

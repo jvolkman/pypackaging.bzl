@@ -2,7 +2,7 @@
 
 Derived from pypa/packaging: packaging/requirements.py and packaging/_parser.py
 (Apache 2.0 / BSD).
-Baseline: pypa/packaging 26.3
+Baseline: pypa/packaging 26.4
 """
 
 load(
@@ -14,9 +14,18 @@ load(
     "skip_ws",
     "syntax_error",
 )
-load("//pypackaging/private/specifiers:specifiers.bzl", "match_specifier_token", "try_parse_specifier")
+load(
+    "//pypackaging/private/specifiers:specifiers.bzl",
+    "match_specifier_token",
+    "parse_specifier_set",
+    "try_parse_specifier",
+)
 load("//pypackaging/private/utils:utils.bzl", "utils")
-load("//pypackaging/private/version:version.bzl", "strip_whitespace")
+load(
+    "//pypackaging/private/version:version.bzl",
+    "find_whitespace",
+    "strip_whitespace",
+)
 
 visibility(["//", "//pypackaging/..."])
 
@@ -26,6 +35,14 @@ _IDENTIFIER_CHARS = _IDENTIFIER_START + "._-"
 # Upstream VERSION_LOCAL_LABEL_TRAIL is `\+[a-z0-9]+(?:[-_.][a-z0-9]+)*`
 # (case-sensitive); it matches iff "+" is followed by one of these.
 _LOCAL_LABEL_START = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+# Upstream SPECIFIER_LIST is `[\t\x20-\x28\x2a-\x3a\x3c-\x7e]*(?=[;)]|\Z)`:
+# tabs and printable ASCII except `)` and `;`.
+_SPECIFIER_LIST_CHARS = (
+    "\t !\"#$%&'(*+,-./0123456789:<=>?@" +
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`" +
+    "abcdefghijklmnopqrstuvwxyz{|}~"
+)
 
 def _match_identifier(src, n, pos):
     """Matches upstream IDENTIFIER (`\\b[a-zA-Z0-9][a-zA-Z0-9._-]*\\b`).
@@ -50,6 +67,43 @@ def _match_identifier(src, n, pos):
             return end
         end -= 1
     return None
+
+def _parse_specifier_list(src, n, pos):
+    """Parses the whole specifier list at `pos` as a specifier set.
+
+    Like upstream `_try_parse_specifier_set` (packaging 26.4): the text up to
+    `;`, `)` or the end is split on commas, so an `===` version ends at a
+    comma. Only a single trailing comma may be empty.
+
+    Returns:
+        `(specs, end)`, or `(None, pos)` if the text is not a valid list, in
+        which case the caller parses it token by token to report the error.
+    """
+    rest = src[pos:].lstrip(_SPECIFIER_LIST_CHARS)
+    if rest and rest[0] != ";" and rest[0] != ")":
+        return None, pos
+    end = n - len(rest)
+    text = src[pos:end]
+    if not text:
+        return None, pos
+
+    items = text.split(",")
+    specs = []
+    for item in items:
+        item = item.strip(" \t")
+        if not item:
+            continue
+        spec = try_parse_specifier(item)
+        if spec == None:
+            return None, pos
+        specs.append(spec)
+
+    commas = len(items) - 1
+    if len(specs) == commas + 1:
+        return specs, end
+    if specs and len(specs) == commas and text.rstrip(" \t").endswith(","):
+        return specs, end
+    return None, pos
 
 def _parse_requirement_marker(ctx, src, n, pos, span_start, expected):
     """requirement_marker = SEMICOLON marker WS?"""
@@ -117,19 +171,18 @@ def _parse(req_str):
     if pos < n and src[pos] == "@":
         pos = skip_ws(src, pos + 1, n)
         url_start = pos
-        sp = src.find(" ", pos)
-        tb = src.find("\t", pos)
-        if sp == -1:
-            end = tb if tb != -1 else n
-        elif tb == -1:
-            end = sp
-        else:
-            end = sp if sp < tb else tb
+
+        # URL is `\S+`: any whitespace ends it (packaging 26.4).
+        end = find_whitespace(src, pos)
+        if end == -1:
+            end = n
         if end == pos:
             syntax_error(ctx, "Expected URL after @", pos)
         url = src[pos:end]
         pos = end
         if not at_end(src, pos, n):
+            if src[pos] != " " and src[pos] != "\t":
+                syntax_error(ctx, "Expected whitespace after URL", pos)
             pos = skip_ws(src, pos, n)
             if not at_end(src, pos, n):
                 marker, marker_str, pos = _parse_requirement_marker(
@@ -152,7 +205,10 @@ def _parse(req_str):
 
         # version_many = (SPECIFIER (WS? COMMA WS? SPECIFIER)*)?
         # (a trailing comma is accepted, like upstream)
-        if pos < n and src[pos] in "=!<~>":
+        list_specs, pos = _parse_specifier_list(src, n, pos)
+        if list_specs != None:
+            specs = list_specs
+        elif pos < n and src[pos] in "=!<~>":
             for _ in range(n - pos):
                 if pos >= n or src[pos] not in "=!<~>":
                     break
@@ -210,7 +266,7 @@ def _parse_requirement(req_str):
     """Parses a PEP 508 requirement (dependency specifier) string.
 
     Accepts and rejects exactly what `packaging.requirements.Requirement`
-    (packaging 26.3) does, failing with an upstream-style message that shows
+    (packaging 26.4) does, failing with an upstream-style message that shows
     the input and a caret at the error position.
 
     Differences from upstream's `Requirement` object:
@@ -289,7 +345,7 @@ def _specifier_set(specs):
         if spec.operator == "===" and "," in spec.version:
             # Only an `===` version can contain a comma. Upstream joins the
             # specifiers and splits the result on commas, wrapping invalid
-            # specifier errors as InvalidRequirement (packaging 26.3).
+            # specifier errors as InvalidRequirement (packaging 26.4).
             parsed = []
             for item in ",".join([s.operator + s.version for s in specs]).split(","):
                 stripped = strip_whitespace(item)
@@ -356,7 +412,73 @@ def _requirement_to_string(req):
 
     return "".join(parts)
 
+# The default of the arguments of `replace` that keep the current value.
+_UNSET = struct(_pypackaging_unset = True)
+
+def _requirement_replace(
+        req,
+        name = _UNSET,
+        url = _UNSET,
+        extras = _UNSET,
+        specifier = _UNSET,
+        marker = _UNSET):
+    """Returns a requirement with the given fields replaced.
+
+    This is `Requirement.__replace__` of `packaging` 26.4: the fields are
+    combined into a requirement string, which is parsed again, so the result
+    is validated and normalized like `parse` does. A field that parses as more
+    than itself, e.g. `name = "foo[bar]"`, fails instead of changing the
+    other fields.
+
+    Args:
+        req: A requirement struct returned by `parse`.
+        name: The new project name.
+        url: The new URL, or None (or "") to remove it.
+        extras: The new list of extra names.
+        specifier: The new specifier set: a struct returned by
+            `specifiers.parse_set`, what `specifiers.parse_set` accepts, or
+            None to remove it.
+        marker: The new marker: a tree returned by `markers.parse`, a marker
+            string, or None to remove it.
+
+    Returns:
+        A new requirement struct, see `parse`.
+    """
+    raw_name = req.raw_name if name == _UNSET else name
+    new_url = req.url if url == _UNSET else (url or None)
+    raw_extras = req.raw_extras if extras == _UNSET else sorted(
+        {e: True for e in extras}.keys(),
+    )
+
+    new_specifier = req.specifier
+    if specifier != _UNSET:
+        new_specifier = specifier
+        if specifier != None and type(specifier) != "struct":
+            new_specifier = parse_specifier_set(specifier)
+
+    new_marker = req.marker
+    if marker != _UNSET:
+        new_marker = markers.parse(marker) if type(marker) == "string" else marker
+
+    req_str = _requirement_to_string(struct(
+        raw_name = raw_name,
+        raw_extras = raw_extras,
+        specifier = new_specifier,
+        url = new_url,
+        marker = new_marker,
+    ))
+    result = _parse_requirement(req_str)
+    if (
+        result.raw_name != raw_name or
+        result.url != new_url or
+        result.raw_extras != raw_extras
+    ):
+        fail("Invalid requirement: Replacement fields do not round-trip: " +
+             req_str)
+    return result
+
 requirements = struct(
     parse = _parse_requirement,
+    replace = _requirement_replace,
     to_string = _requirement_to_string,
 )

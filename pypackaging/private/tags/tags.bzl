@@ -177,7 +177,7 @@ def _match_apple_platform(platform):
 def _expand_linux(version, arch, expand_fn):
     archs = _ARCH_FALLBACKS.get(arch, [arch])
 
-    # Like packaging 26.3's `_linux_platforms()`, native `linux_<arch>` tags
+    # Like packaging 26.4's `_linux_platforms()`, native `linux_<arch>` tags
     # come before manylinux/musllinux tags.
     result = ["linux_" + a for a in archs]
     for a in archs:
@@ -374,7 +374,7 @@ def get_supported(version = None, platforms = None, impl = None, abis = None):
     host interpreter:
 
     * `manylinux_X_Y_<arch>`, legacy `manylinux1/2010/2014_<arch>` and
-      `musllinux_X_Y_<arch>` are fully expanded, as packaging 26.3 does for the
+      `musllinux_X_Y_<arch>` are fully expanded, as packaging 26.4 does for the
       host platform in `_linux_platforms()`: native `linux_<arch>` first, then
       every older glibc/musl version with legacy aliases and `armv8l` ->
       `armv7l` fallback. pip only maps `manylinux2014` -> `manylinux2010`/
@@ -469,7 +469,7 @@ def parse_tag(tag, validate_order = False):
     have `interpreter`, `abi` and `platform` fields, are lowercased like
     packaging's `Tag`, and compare equal by value.
 
-    Like packaging 26.3, empty components (e.g. `py3--any`, `py3-none-any.`)
+    Like packaging 26.4, empty components (e.g. `py3--any`, `py3-none-any.`)
     and non-identifier interpreter tags (e.g. `2-none-any`) fail.
 
     Args:

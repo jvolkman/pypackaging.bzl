@@ -431,6 +431,39 @@ def _test_parse_set_empty_items_impl(env, _target):
 
     env.expect.that_bool(specifiers.set_contains(specifiers.parse_set(" , "), "1.0")).equals(True)
 
+def _test_parse_set_list_impl(env, _target):
+    # Like `SpecifierSet([...])` (packaging 26.4): strings are parsed and
+    # structs are used as they are.
+    lt2 = specifiers.parse("<2")
+    for items in [[">=1.0", lt2], (" >=1.0 ", "<2"), [specifiers.parse(">=1.0"), "<2"]]:
+        got = specifiers.parse_set(items)
+        env.expect.where(items = items).that_bool(
+            got == specifiers.parse_set(">=1.0,<2"),
+        ).equals(True)
+    env.expect.that_collection(specifiers.parse_set([]).specs).contains_exactly([])
+    env.expect.that_bool(
+        specifiers.set_contains(specifiers.parse_set(["===foo"]), "foo"),
+    ).equals(True)
+
+def _test_replace_impl(env, _target):
+    # Like `Specifier.__replace__` (packaging 26.4).
+    original = specifiers.parse(">=1.0a1")
+    changed = specifiers.replace(original, operator = "<", version = "2.0")
+    env.expect.that_str(changed.operator + changed.version).equals("<2.0")
+    env.expect.that_bool(specifiers.contains(changed, "2.0")).equals(False)
+    env.expect.that_str(original.operator + original.version).equals(">=1.0a1")
+
+    # Nothing changes: the same struct is returned.
+    env.expect.that_bool(specifiers.replace(original) == original).equals(True)
+    same = specifiers.replace(original, operator = ">=", version = "1.0a1")
+    env.expect.that_bool(same == original).equals(True)
+
+    # Only one part.
+    env.expect.that_str(specifiers.replace(original, version = "3").version).equals("3")
+    env.expect.that_str(specifiers.replace(original, operator = "==").operator).equals("==")
+    arbitrary = specifiers.replace(specifiers.parse("===anything"), version = "else")
+    env.expect.that_str(arbitrary.operator + arbitrary.version).equals("===else")
+
 def _parse_subject_impl(ctx):
     if ctx.attr.kind == "contains_int":
         specifiers.set_contains(specifiers.parse_set(ctx.attr.spec), 1)
@@ -438,6 +471,14 @@ def _parse_subject_impl(ctx):
         specifiers.contains(specifiers.parse(ctx.attr.spec), None)
     elif ctx.attr.kind == "set":
         specifiers.parse_set(ctx.attr.spec)
+    elif ctx.attr.kind == "replace_operator":
+        specifiers.replace(specifiers.parse(">=1.0"), operator = ctx.attr.spec)
+    elif ctx.attr.kind == "replace_version":
+        specifiers.replace(specifiers.parse(">=1.0"), version = ctx.attr.spec)
+    elif ctx.attr.kind == "set_list":
+        specifiers.parse_set(ctx.attr.spec.split("|"))
+    elif ctx.attr.kind == "set_list_int":
+        specifiers.parse_set([ctx.attr.spec, 1])
     else:
         specifiers.parse(ctx.attr.spec)
     return []
@@ -484,12 +525,23 @@ _INVALID_SPECIFIERS = [
     ("spec", "===foo\302\205bar"),
     ("spec", "===a\342\200\203b"),
     ("spec", "===a\343\200\200b"),
+    # `replace` validates the result (packaging 26.4).
+    ("replace_operator", "?"),
+    ("replace_version", "bad"),
+    ("replace_version", "1.0.*"),
+    # The elements of a list are single specifiers (packaging 26.4).
+    ("set_list", ">=1,<2"),
+    ("set_list", ">=1|"),
+    ("set_list", ">=1|bad"),
+    # `===` needs a version (packaging 26.4).
+    ("spec", "==="),
+    ("spec", "=== "),
+    ("set", ">=1,==="),
 ]
 
 def _test_parse_specifier_edge_cases_impl(env, _target):
     for spec_str, operator, version in [
         ("====1", "===", "=1"),
-        ("===", "===", ""),
         ("=== foo", "===", "foo"),
         ("===a\342\200\213b", "===", "a\342\200\213b"),  # U+200B is not whitespace
         ("==\302\2401.0", "==", "1.0"),
@@ -680,10 +732,26 @@ def specifiers_test_suite(name):
         expect_failure_test(test_name, test_name + "_subject", "version must be a string or a struct returned by version.parse")
         invalid_test_names.append(test_name)
 
+    test_name = name + "_set_list_element_type"
+    util.helper_target(
+        _parse_subject,
+        name = test_name + "_subject",
+        kind = "set_list_int",
+        spec = ">=1",
+    )
+    expect_failure_test(
+        test_name,
+        test_name + "_subject",
+        "A specifier set element must be a string or a struct",
+    )
+    invalid_test_names.append(test_name)
+
     unit_test_suite(
         name = name,
         tests = {
             "test_specifier_basic": _test_specifier_basic_impl,
+            "test_parse_set_list": _test_parse_set_list_impl,
+            "test_replace": _test_replace_impl,
             "test_specifier_contains": _test_specifier_contains_impl,
             "test_specifier_set_contains": _test_specifier_set_contains_impl,
             "test_specifier_contains_upstream": _test_specifier_contains_upstream_impl,

@@ -1,0 +1,14 @@
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+# Implementation details. Consumers must load the public entrypoint
+# //:pypackaging.bzl and depend on the //:pypackaging bzl_library.
+package(default_visibility = [
+    "//:__pkg__",
+    "//pypackaging/private:__subpackages__",
+])
+
+bzl_library(
+    name = "ranges",
+    srcs = ["ranges.bzl"],
+    deps = ["//pypackaging/private/version"],
+)

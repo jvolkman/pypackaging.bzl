@@ -1,7 +1,7 @@
 """PEP 440 Version handling.
 
 Derived from pypa/packaging: packaging/version.py (Apache 2.0 / BSD).
-Baseline: pypa/packaging 26.3
+Baseline: pypa/packaging 26.4
 
 Differences from `packaging.version.Version`:
 
@@ -70,6 +70,11 @@ def _trim_release(release):
         return release[:i]
     return release
 
+# The keys of the versions compare like the versions: `(epoch, release,
+# suffix[, local])`, where the release has no trailing zeros and the suffix is
+# `(pre_rank, pre_n, post_rank, post_n, dev_rank, dev_n)`. ranges.bzl builds
+# the bounds of the ranges with the `*_key` helpers below, which depend on
+# this layout, so keep them next to it.
 def _cmpkey(epoch, release, pre, post, dev, local):
     # Strip trailing zeros: 1.0.0 compares equal to 1.
     trimmed = _trim_release(release)
@@ -103,6 +108,69 @@ def _cmpkey(epoch, release, pre, post, dev, local):
     ])
 
     return (epoch, trimmed, suffix, cmp_local)
+
+# The keys of the versions that bound the ranges in ranges.bzl. They are
+# derived from the key of a version without a local segment by changing its
+# suffix, which is cheaper than building them with `_cmpkey`. Internal helpers
+# for ranges.bzl; not part of the public API.
+
+_DEV0_SUFFIX = (_PRE_RANK_DEV_ONLY, 0, 0, 0, 0, 0)
+
+def dev0_key(epoch, release):
+    """Returns the key of `epoch!release.dev0`, the smallest version of it."""
+    return (epoch, _trim_release(release), _DEV0_SUFFIX)
+
+def dev0_of_key(v):
+    """Returns the key of `v.dev0` for a version `v` that is no pre-release."""
+    if v.post == None:
+        return (v.key[0], v.key[1], _DEV0_SUFFIX)
+    return (v.key[0], v.key[1], v.key[2][:4] + (0, 0))
+
+def next_dev_key(v):
+    """Returns the key of `v.dev(N+1)` for a development release `v.devN`."""
+    s = v.key[2]
+    return (v.key[0], v.key[1], s[:5] + (s[5] + 1,))
+
+def next_post_dev0_key(v):
+    """Returns the key of the `.dev0` of the post-release after `v`.
+
+    `v` must not be a development release.
+    """
+    s = v.key[2]
+    post_n = s[3] + 1 if s[2] else 0
+    return (v.key[0], v.key[1], s[:2] + (1, post_n, 0, 0))
+
+def next_pre_dev0_key(v):
+    """Returns the key of `X{a,b,rc}(N+1).dev0` for a pre-release `v`.
+
+    `v` must be neither a post- nor a development release.
+    """
+    s = v.key[2]
+    return (v.key[0], v.key[1], (s[0], s[1] + 1, 0, 0, 0, 0))
+
+# Above the suffix of a final release and of its post-releases, whose post
+# rank is at most 1, and below the next release, whose release tuple is
+# longer or larger.
+_AFTER_POST_RELEASES_SUFFIX = (_PRE_RANK_STABLE, 0, 2)
+
+def after_post_releases_key(epoch, release):
+    """Returns the key between a final release and the release after it.
+
+    Internal helper for ranges.bzl; not part of the public API.
+
+    The key is above the final release `epoch!release`, its post-releases and
+    their local versions, and below every other version above them. No
+    version has this key, and there is no smallest version above it: e.g.
+    `3.13.0.0.1` is below `3.13.0.1`.
+
+    Args:
+        epoch: The epoch.
+        release: The release tuple.
+
+    Returns:
+        A key, comparable with the `key` field of versions.
+    """
+    return (epoch, _trim_release(release), _AFTER_POST_RELEASES_SUFFIX)
 
 _PRE_NORMALIZATION = {
     "alpha": "a",
@@ -242,6 +310,33 @@ def contains_whitespace(s):
         if ws in s:
             return True
     return False
+
+def find_whitespace(s, start = 0):
+    """Returns the index of the first character that Python's `\\s` matches.
+
+    Args:
+        s: The string to search.
+        start: The index to start the search at.
+
+    Returns:
+        The index of the first ASCII or UTF-8 encoded Unicode whitespace
+        character at or after `start`, or -1 if there is none.
+    """
+    n = len(s)
+    end = n
+    for ws in _ASCII_WHITESPACE:
+        i = s.find(ws, start, end)
+        if i != -1:
+            end = i
+    for b in _UNICODE_WS_LEAD_BYTES:
+        if s.find(b, start, end) == -1:
+            continue
+        for ws in _UNICODE_WHITESPACE:
+            i = s.find(ws, start, end)
+            if i != -1:
+                end = i
+        break
+    return end if end < n else -1
 
 def whitespace_len_at(s, pos):
     """Returns the length of the whitespace character at `s[pos]`, or 0.

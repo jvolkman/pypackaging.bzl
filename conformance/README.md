@@ -8,6 +8,13 @@ The behaviour of this library is expected to be the same as of the
 - The inputs are harvested from the test-suite of `packaging` and there are
   also tables that have all of the combinations of the interesting inputs,
   e.g. every version comparison operator for a list of versions.
+- The version ranges are checked against `packaging.ranges.VersionRange`:
+  every specifier of the tables above and the specifier sets whose bounds are
+  next to each other or next to the smallest version, `0.dev0`, their
+  complements, and the union, the intersection, the difference and the
+  relations of every pair of the latter and of random pairs of the former.
+  `packaging` assigns a class to each distinct range, so that the test can
+  check that `==` of the Starlark ranges agrees with `packaging`.
 - The expected values are computed by `packaging` itself. For
   `tags.get_supported` the `get_supported` function of `pip` is emulated on top
   of it and the manylinux and musllinux platforms are expanded like

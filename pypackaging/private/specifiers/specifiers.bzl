@@ -1,7 +1,7 @@
 """PEP 440 Version Specifiers.
 
 Derived from pypa/packaging: packaging/specifiers.py (Apache 2.0 / BSD).
-Baseline: pypa/packaging 26.3
+Baseline: pypa/packaging 26.4
 
 Differences from `packaging.specifiers`:
 
@@ -18,8 +18,12 @@ Differences from `packaging.specifiers`:
 * `===` compares case-insensitively using ASCII case folding only.
 * `parse` and `parse_set` fail on invalid input, since Starlark has no
   exceptions.
+* `to_range` and `set_to_range` are the single-specifier and set forms of
+  `SpecifierSet.to_range()` with `prereleases=True`, and return None for
+  `===`, see the `ranges` module.
 """
 
+load("//pypackaging/private/ranges:ranges.bzl", "ranges", "specifier_range")
 load(
     "//pypackaging/private/version:version.bzl",
     "contains_whitespace",
@@ -65,7 +69,9 @@ def _try_parse_stripped_specifier(stripped):
         return None
     if stripped[:3] == "===":
         version = lstrip_whitespace(stripped[3:])
-        if ";" in version or ")" in version or contains_whitespace(version):
+        if not version or ";" in version or ")" in version:
+            return None
+        if contains_whitespace(version):
             return None
         return struct(operator = "===", version = version, parsed_version = None)
 
@@ -114,6 +120,51 @@ def parse_specifier(spec_str):
         _fail_invalid_specifier(spec_str)
     return spec
 
+def specifier_to_range(spec):
+    """Returns the set of versions that a specifier matches.
+
+    This is the single-specifier form of upstream's `SpecifierSet.to_range()`
+    with `prereleases=True`: the range contains a version if and only if
+    `contains(spec, version, prereleases = True)` is True, which is how
+    environment markers compare versions. See the `ranges` module for the
+    functions that combine and compare ranges.
+
+    Args:
+        spec: The specifier struct (see `parse`).
+
+    Returns:
+        The range, or None for `===`, which compares strings rather than
+        versions.
+    """
+    if spec.operator == "===":
+        return None
+    return specifier_range(
+        spec.operator,
+        _spec_version(spec),
+        spec.version.endswith(".*"),
+    )
+
+def replace_specifier(spec, operator = None, version = None):
+    """Returns a specifier with the given parts replaced.
+
+    This is `Specifier.__replace__` of `packaging` 26.4 without the
+    `prereleases` argument, which the specifier structs do not have. The
+    result is parsed again, so an invalid combination fails like `parse`.
+
+    Args:
+        spec: The specifier struct.
+        operator: The new operator, or None to keep the current one.
+        version: The new version string, or None to keep the current one.
+
+    Returns:
+        `spec` itself if nothing changes, otherwise a new specifier struct.
+    """
+    new_operator = spec.operator if operator == None else operator
+    new_version = spec.version if version == None else version
+    if new_operator == spec.operator and new_version == spec.version:
+        return spec
+    return parse_specifier(new_operator + new_version)
+
 def match_specifier_token(s):
     """Matches packaging's SPECIFIER token at the start of `s`.
 
@@ -136,13 +187,15 @@ def match_specifier_token(s):
         return 0, None
 
     if s[:3] == "===":
-        # ===\s*[^\s;)]*
+        # ===\s*[^\s;)]+
         rest = lstrip_whitespace(s[3:])
         end = 0
         for _ in range(len(rest)):
             if rest[end] in ";)" or whitespace_len_at(rest, end):
                 break
             end += 1
+        if not end:
+            return 0, None
         spec = struct(operator = "===", version = rest[:end], parsed_version = None)
         return len(s) - len(rest) + end, spec
 
@@ -411,13 +464,21 @@ def parse_specifier_set(spec_set_str):
     Like `packaging.specifiers.SpecifierSet`, empty items are ignored, so
     `">=1.0,"`, `">=1.0,,<2"` and `" "` are accepted.
 
+    Like `SpecifierSet` (packaging 26.4), a list or a tuple is accepted too:
+    each element is a specifier string, which is parsed like `parse` does, or
+    a specifier struct returned by `parse`, which is used as it is.
+
     Args:
-        spec_set_str: The specifier set string to parse.
+        spec_set_str: The specifier set string to parse, or a list or tuple
+            of specifier strings and structs.
 
     Returns:
         A struct with a `specs` field: the list of parsed specifiers (see
         `parse`), in order.
     """
+    if type(spec_set_str) in ("list", "tuple"):
+        return struct(specs = [_coerce_specifier(s) for s in spec_set_str])
+
     specs = []
     for item in spec_set_str.split(","):
         item = strip_whitespace(item)
@@ -430,6 +491,18 @@ def parse_specifier_set(spec_set_str):
     return struct(
         specs = specs,
     )
+
+def _coerce_specifier(spec):
+    """Returns the specifier struct of a string or a struct."""
+    if type(spec) == "string":
+        return parse_specifier(spec)
+    if type(spec) != "struct":
+        fail("A specifier set element must be a string or a struct " +
+             "returned by specifiers.parse, got {}: {}".format(
+                 type(spec),
+                 repr(spec),
+             ))
+    return spec
 
 def specifier_set_prereleases(spec_set):
     """Returns whether a specifier set implies that pre-releases are allowed.
@@ -513,13 +586,38 @@ def specifier_set_filter(spec_set, versions, prereleases = None):
     default_pre = specifier_set_prereleases(spec_set) if prereleases == None else None
     return _filter_versions(spec_set.specs, versions, prereleases, default_pre)
 
+def specifier_set_to_range(spec_set):
+    """Returns the set of versions that a specifier set matches.
+
+    This is `SpecifierSet.to_range()` of upstream with `prereleases=True`:
+    the intersection of the ranges of the specifiers (see `to_range`), and
+    the full range for an empty set.
+
+    Args:
+        spec_set: The specifier set struct (see `parse_set`).
+
+    Returns:
+        The range, or None if the set has a `===` specifier, which compares
+        strings rather than versions.
+    """
+    result = ranges.full()
+    for spec in spec_set.specs:
+        spec_range = specifier_to_range(spec)
+        if spec_range == None:
+            return None
+        result = ranges.intersection(result, spec_range)
+    return result
+
 specifiers = struct(
     parse = parse_specifier,
     contains = specifier_contains,
     filter = specifier_filter,
     prereleases = specifier_prereleases,
+    replace = replace_specifier,
     parse_set = parse_specifier_set,
     set_contains = specifier_set_contains,
     set_filter = specifier_set_filter,
     set_prereleases = specifier_set_prereleases,
+    set_to_range = specifier_set_to_range,
+    to_range = specifier_to_range,
 )

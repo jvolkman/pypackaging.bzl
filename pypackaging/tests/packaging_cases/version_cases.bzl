@@ -1,4 +1,4 @@
-"""Conformance test cases generated from `packaging==26.3`.
+"""Conformance test cases generated from `packaging==26.4`.
 
 GENERATED FILE, DO NOT EDIT. Update with:
 
@@ -470,6 +470,8 @@ INVALID_SPECIFIERS = [
     "2.0",
     "=>2.0",
     "==",
+    "===",
+    "=== ",
     "~=1.0+5",
     ">=1.0+deadbeef",
     "<=1.0+abc123",
@@ -496,6 +498,8 @@ INVALID_SPECIFIERS = [
     "!=1.0.dev1.*",
     "==1.2+İ",
     "==1.2+İıſK",
+    "~=1.2.3prevıew1",
+    "~=1.2.3poſt1",
     "",
     "==*",
     "==.*",

@@ -4,7 +4,7 @@ Python packaging utilities in Starlark: a port of
 [pypa/packaging](https://github.com/pypa/packaging) that runs during Bazel's
 loading and analysis phases without a Python interpreter.
 
-- PEP 440 versions and version specifiers
+- PEP 440 versions, version specifiers and version ranges
 - PEP 508 environment markers and dependency specifiers (requirements)
 - PEP 425 compatibility tags, including platform expansion for macOS,
   manylinux, musllinux, Android, and iOS
@@ -85,11 +85,25 @@ pypackaging.version.try_parse("not a version")  # None (parse() would fail)
 spec = pypackaging.specifiers.parse_set(">=1.0,<2")
 pypackaging.specifiers.set_contains(spec, "1.5")  # True
 pypackaging.specifiers.set_filter(spec, ["0.9", "1.1", "1.2rc1"])  # ["1.1"]
+pypackaging.specifiers.parse_set([">=1.0", "<2"]) == spec  # True
+
+# Ranges (packaging.ranges): the versions that specifiers match, as sets.
+ranges = pypackaging.ranges
+supported = pypackaging.specifiers.set_to_range(pypackaging.specifiers.parse_set(">=3.9,<3.13"))
+ranges.contains(supported, "3.13rc1")  # False
+ranges.is_subset(pypackaging.specifiers.to_range(pypackaging.specifiers.parse("==3.10.*")), supported)  # True
+ranges.union(supported, pypackaging.specifiers.to_range(pypackaging.specifiers.parse("==3.13.*"))) == pypackaging.specifiers.set_to_range(pypackaging.specifiers.parse_set(">=3.9,<3.14"))  # True
+ranges.relation(supported, pypackaging.specifiers.set_to_range(pypackaging.specifiers.parse_set(">=3.12"))) == ranges.RangeRelation.OVERLAPPING  # True
+ranges.snap_bounds(supported, ["3.8", "3.10", "3.12", "3.13"]) == ranges.from_bounds("3.10", "3.12")  # True
 
 # Markers (PEP 508). There is no default environment: supply every variable
 # the marker uses ("extra" defaults to "").
 marker = pypackaging.markers.parse("python_version >= '3.8' and sys_platform == 'linux'")
 pypackaging.markers.evaluate(marker, {"python_version": "3.12", "sys_platform": "linux"})  # True
+
+# Prepare an environment once to evaluate many markers against it.
+prepared = pypackaging.markers.prepare_environment({"python_version": "3.12", "sys_platform": "linux"})
+pypackaging.markers.evaluate_prepared(marker, prepared)  # True
 
 # Or evaluate only what is known: the result is True, False or the marker
 # that is left to evaluate.
@@ -103,6 +117,7 @@ pypackaging.markers.format_full_version(struct(major = 3, minor = 14, micro = 0,
 # Requirements: req.name, req.extras, req.specifier, req.url, req.marker,
 # req.marker_str.
 req = pypackaging.requirements.parse("requests[socks]>=2.31; python_version >= '3.8'")
+pypackaging.requirements.to_string(pypackaging.requirements.replace(req, specifier = "<3"))  # 'requests[socks]<3; python_version >= "3.8"'
 
 # Compatibility tags (PEP 425): pick the best wheel for a target.
 supported = pypackaging.tags.get_supported(
@@ -150,9 +165,8 @@ the [changelog](CHANGELOG.md).
 
 ## Differences from pypa/packaging
 
-`pypackaging.bzl` follows `packaging` 26.3 (plus set-of-extras marker
-evaluation from `pypa/packaging#1438`) and `pip`'s `get_supported` wrapper.
-Because Starlark has no classes, exceptions, or host Python runtime, the API
+`pypackaging.bzl` follows `packaging` 26.4 and `pip`'s `get_supported`
+wrapper. Because Starlark has no classes, exceptions, or host Python runtime, the API
 differs in the following ways:
 
 - **Structs and `fail()`**: Parsed objects are structs rather than classes, and
@@ -163,13 +177,24 @@ differs in the following ways:
   the input text).
 - **Specifiers**: Pass `prereleases` to `contains`, `set_contains`, `filter`, or
   `set_filter`. `~=` derives its prefix from the normalized version per PEP 440.
+- **Ranges**: `specifiers.to_range` and `specifiers.set_to_range` return
+  `to_range()` of a specifier (set) with `prereleases=True`, and the `ranges`
+  functions take the place of the methods and operators of `VersionRange`.
+  A range is an opaque, hashable tuple with one representation per set of
+  versions, so ranges can be compared with `==`. Not provided:
+  `to_specifier_set`, `===` (`to_range` returns `None`), the pre-release
+  policy (ranges always contain pre-releases, and `contains` and `filter`
+  have no `prereleases` argument), and strings that are not versions
+  (`full()` is `VersionRange.full(admit_arbitrary=False)`).
 - **Markers**:
   - `markers.parse` accepts empty or whitespace-only strings (returning `[]`,
     which evaluates to `True`).
   - `markers.evaluate` requires an explicit `environment` dict containing every
-    referenced variable (`extra` defaults to `""`).
+    referenced variable (`extra` defaults to `""`). For the same reason,
+    `markers.prepare_environment` has no `context` argument, and it returns an
+    opaque struct for `markers.evaluate_prepared` instead of a dict.
   - `environment["extra"]` may also be a list, tuple, or set of active extras
-    for `==` and `!=` (matching `pypa/packaging#1438`; an empty collection
+    for `==` and `!=` (matching `packaging` 26.4; an empty collection
     evaluates like `""`).
   - `\N{...}` named Unicode escapes in marker string literals are not supported.
   - `markers.evaluate_partial` is not in `packaging`: it evaluates the
@@ -190,7 +215,7 @@ differs in the following ways:
 
 ## Upstream Sources
 
-1. **[pypa/packaging](https://github.com/pypa/packaging)** (baseline: **26.3**,
+1. **[pypa/packaging](https://github.com/pypa/packaging)** (baseline: **26.4**,
    Apache-2.0 OR BSD-2-Clause): PEP 440 versions and specifiers, PEP 508
    markers and requirements, PEP 425 compatibility tags, and filename/name
    utilities.

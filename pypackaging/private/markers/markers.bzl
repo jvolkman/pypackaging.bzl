@@ -2,7 +2,7 @@
 
 Derived from pypa/packaging: packaging/markers.py, packaging/_parser.py and
 packaging/_tokenizer.py (Apache 2.0 / BSD).
-Baseline: pypa/packaging 26.3 (plus #1438 set-of-extras evaluation)
+Baseline: pypa/packaging 26.4
 """
 
 load("//pypackaging/private/specifiers:specifiers.bzl", "specifier_contains", "specifier_matches_parsed", "try_parse_specifier")
@@ -394,7 +394,7 @@ def _parse_marker_item(ctx, src, n, pos):
         return None, pos
 
     # PEP 685 / PEP 735: normalize values compared against `extra`, `extras`,
-    # and `dependency_groups` at every nesting level (matching packaging 26.3).
+    # and `dependency_groups` at every nesting level (matching packaging 26.4).
     if lhs.type == "variable" and lhs.value == "extra":
         rhs = _string(utils.canonicalize_name(rhs.value))
     elif rhs.type == "variable" and rhs.value == "extra":
@@ -403,10 +403,17 @@ def _parse_marker_item(ctx, src, n, pos):
         lhs = _string(utils.canonicalize_name(lhs.value))
     return (lhs, op, rhs), pos
 
+# Like upstream (packaging 26.4), which matches CPython's parser limit.
+_MAX_MARKER_NESTING = 200
+_NESTING_ERROR = "Marker expression is nested more than {} levels deep".format(
+    _MAX_MARKER_NESTING,
+)
+
 def parse_marker_expression(ctx, pos):
     """Parses `marker = marker_atom (BOOLOP marker_atom)*` starting at `pos`.
 
-    Iterative (no recursion), so arbitrarily deep nesting is supported.
+    Iterative (no recursion). Like upstream, parentheses that are nested
+    more than 200 levels deep are a syntax error.
     Internal helper shared with requirements.bzl; not part of the public API.
 
     Args:
@@ -428,6 +435,9 @@ def parse_marker_expression(ctx, pos):
         # marker_atom: WS? "(" WS? marker WS? ")" WS? | WS? marker_item WS?
         pos = skip_ws(src, pos, n)
         if pos < n and src[pos] == "(":
+            if len(stack) >= _MAX_MARKER_NESTING:
+                syntax_error(ctx, _NESTING_ERROR, pos)
+                return None, pos
             stack.append((pos, current))
             current = []
             pos += 1
@@ -478,7 +488,7 @@ def parse_marker(marker_str):
     """Parses a PEP 508 marker string into an AST-like structure.
 
     The grammar, error conditions and value processing follow
-    `packaging.markers.Marker` (packaging 26.3): quoted strings are decoded like
+    `packaging.markers.Marker` (packaging 26.4): quoted strings are decoded like
     Python string literals (`\\N{...}` escapes are not supported), dotted
     variable names are mapped to their underscore form, `python_implementation`
     is an alias for `platform_python_implementation`, and values compared
@@ -650,6 +660,11 @@ _MARKERS_ALLOWING_SET = {
 
 _COLLECTION_TYPES = ("list", "tuple", "set", "dict")
 
+_SET_STRING_ERROR = (
+    "Undefined comparison: marker '{}' must be a set, not {} " +
+    "(in marker `{}`)"
+)
+
 def _resolve_extra(environment, cache):
     if "extra" in cache:
         return cache["extra"]
@@ -738,11 +753,14 @@ def _eval_item(item, environment, cache, ver_cache):
         rhs_val = env_val
 
     if key in _MARKERS_ALLOWING_SET:
-        lhs_val = utils.canonicalize_name(lhs_val)
         if env_type == "string":
-            rhs_val = utils.canonicalize_name(rhs_val)
-        else:
-            rhs_val = _canonicalize_collection(rhs_val, key, item)
+            fail(_SET_STRING_ERROR.format(
+                key,
+                repr(env_val),
+                _format_item(item),
+            ))
+        lhs_val = utils.canonicalize_name(lhs_val)
+        rhs_val = _canonicalize_collection(rhs_val, key, item)
     elif env_type == "string" and key in _MARKERS_REQUIRING_VERSION:
         if key == "python_full_version" and env_val.endswith("+"):
             env_val += "local"
@@ -801,8 +819,7 @@ def _eval_item(item, environment, cache, ver_cache):
 def evaluate_markers(markers, environment):
     """Evaluates a parsed marker expression against an environment.
 
-    Semantics follow `packaging.markers.Marker.evaluate` (packaging 26.3, plus
-    set-of-extras evaluation from pypa/packaging#1438):
+    Semantics follow `packaging.markers.Marker.evaluate` (packaging 26.4):
 
     - `python_version`, `python_full_version`, `implementation_version` and
       `platform_release` are compared as PEP 440 versions when `op + value` is a
@@ -820,10 +837,11 @@ def evaluate_markers(markers, environment):
     There is no default environment: every variable the marker references must
     be present, except `extra`, which defaults to "" (None and empty
     collections are also treated as ""). Callers must supply `extras` /
-    `dependency_groups` (as lists/sets of strings) when markers use them.
+    `dependency_groups` (as lists/sets of strings) when markers use them; a
+    string value for them fails.
 
     `environment["extra"]` may also be a list, tuple, or set of strings
-    representing all active extras (matching pypa/packaging#1438). Each element
+    representing all active extras (matching packaging 26.4). Each element
     is normalized. `extra == X` and `X == extra` are True iff X is in the set;
     `!=` is True iff it is not. An empty collection behaves like `""` (no extra
     selected). Any operator other than `==` and `!=` on a non-empty collection
@@ -840,9 +858,80 @@ def evaluate_markers(markers, environment):
     """
     if not markers:
         return True
+    return _evaluate(markers, environment, {}, {})
 
+def prepare_environment(environment):
+    """Prepares an environment to evaluate many markers against.
+
+    This is `packaging.markers.prepare_environment` (packaging 26.4) without
+    the default environment and the `context` argument, which `evaluate` does
+    not have either. The work that `evaluate` does for every call is done
+    once here: `extra` is validated and normalized, a `python_full_version`
+    ending in "+" gets "local" appended, and the values of the version
+    variables (`python_version`, `python_full_version`,
+    `implementation_version` and `platform_release`) are parsed.
+
+    Args:
+        environment: A dict of marker variable names to values, as for
+            `evaluate`. The dict is shallow-copied, so replacing keys later
+            is not seen, while mutable collection values (such as `extras`
+            or `dependency_groups`) are shared with the caller.
+
+    Returns:
+        An opaque struct to pass to `evaluate_prepared`, as many times as
+        needed.
+    """
+    values = dict(environment)
     cache = {}
-    ver_cache = {}
+    extra = _resolve_extra(values, cache)
+    full_version = values.get("python_full_version")
+    if type(full_version) == "string" and full_version.endswith("+"):
+        values["python_full_version"] = full_version + "local"
+
+    versions = {}
+    for key in _MARKERS_REQUIRING_VERSION:
+        value = values.get(key)
+        if type(value) == "string" and value not in versions:
+            versions[value] = try_parse_version(value)
+    return struct(environment = values, extra = extra, versions = versions)
+
+def evaluate_prepared(markers, environment):
+    """Evaluates a parsed marker against a prepared environment.
+
+    This is `packaging.markers.Marker.evaluate_prepared` (packaging 26.4):
+    the result is the same as of `evaluate` with the environment that was
+    given to `prepare_environment`, but the preparation is not repeated.
+
+    Args:
+        markers: The parsed marker tree (list), as returned by `parse`. An
+            empty list evaluates to True.
+        environment: The struct returned by `prepare_environment`.
+
+    Returns:
+        True if the markers evaluate to true, False otherwise.
+    """
+    if not markers:
+        return True
+
+    # Copies, as the evaluation adds to the caches and the prepared
+    # environment may be frozen.
+    return _evaluate(
+        markers,
+        environment.environment,
+        {"extra": environment.extra},
+        dict(environment.versions),
+    )
+
+def _evaluate(markers, environment, cache, ver_cache):
+    """Evaluates a non-empty marker tree.
+
+    Args:
+        markers: The parsed marker tree.
+        environment: The dict of the environment.
+        cache: A dict for `_eval_item`: the resolved `extra` and the parsed
+            specifiers.
+        ver_cache: A dict of version strings to parsed versions (or None).
+    """
 
     # Fast path for flat markers (no parenthesized sub-expressions).
     # Evaluates eagerly like upstream packaging (any invalid comparison or
@@ -1159,7 +1248,9 @@ markers = struct(
     try_parse = try_parse_marker,
     evaluate = evaluate_markers,
     evaluate_partial = evaluate_markers_partial,
+    evaluate_prepared = evaluate_prepared,
     format_full_version = format_full_version,
+    prepare_environment = prepare_environment,
     to_string = marker_to_string,
     variables = marker_variables,
     VARIABLES = VARIABLES,

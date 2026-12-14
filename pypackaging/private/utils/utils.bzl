@@ -65,7 +65,7 @@ def is_normalized_name(name):
     """Check if a name is already normalized.
 
     A normalized name is lowercase ASCII letters and digits separated by
-    single `-` (matching packaging 26.3).
+    single `-` (matching packaging 26.4).
 
     Args:
         name: The name to check.
@@ -170,7 +170,9 @@ def parse_wheel_filename(filename, validate_order = False):
         build_part = parts[2]
         rest = build_part.lstrip(_DIGITS)
         i = len(build_part) - len(rest)
-        if not i:
+
+        # The suffix is `.*\Z`, so it cannot have a line feed (26.4).
+        if not i or "\n" in rest:
             fail("Invalid build number: {} in {}".format(build_part, repr(filename)))
         build = (int(build_part[:i]), rest)
     else:

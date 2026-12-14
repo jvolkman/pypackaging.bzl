@@ -13,12 +13,15 @@ load("//pypackaging/private/utils:utils.bzl", "utils")
 load(":test_helpers.bzl", "expect_failure_test", "unit_test_suite")
 
 def _invalid_requirement_subject_rule_impl(ctx):
-    requirements.parse(ctx.attr.req_str)
+    req = requirements.parse(ctx.attr.req_str)
+    if ctx.attr.replace_name:
+        requirements.replace(req, name = ctx.attr.replace_name, extras = [])
     return []
 
 _invalid_requirement_subject_rule = rule(
     implementation = _invalid_requirement_subject_rule_impl,
     attrs = {
+        "replace_name": attr.string(),
         "req_str": attr.string(mandatory = True),
     },
 )
@@ -112,7 +115,7 @@ _MARKERS = [
 
 _WHITESPACES = ["", " ", "\t"]
 
-# (input, expected message): packaging 26.3 error messages with "Invalid requirement: " prefix.
+# (input, expected message): packaging 26.4 error messages with "Invalid requirement: " prefix.
 _INVALID_REQUIREMENTS = [
     ("", "Invalid requirement: Expected package name at the start of dependency specifier\n    \n    ^"),
     (" ", "Invalid requirement: Expected package name at the start of dependency specifier\n     \n     ^"),
@@ -179,6 +182,14 @@ _INVALID_REQUIREMENTS = [
     ("foo==1.0+abc.*", "Invalid requirement: .* suffix cannot be used with pre-release, post-release, dev or local versions\n    foo==1.0+abc.*\n       ~~~~~~~~~~^"),
     ("foo<=1..0", "Invalid requirement: Expected comma (within version specifier), semicolon (after version specifier) or end\n    foo<=1..0\n       ~~~^"),
     ("foo===abc,def", "Invalid requirement: Invalid specifier: def"),
+    # `===` needs a version (packaging 26.4).
+    ("foo===", "Invalid requirement: Expected semicolon (after name with no version specifier) or end\n    foo===\n       ^"),
+    ("foo === ", "Invalid requirement: Expected semicolon (after name with no version specifier) or end\n    foo === \n        ^"),
+    ("foo (=== )", "Invalid requirement: Expected matching RIGHT_PARENTHESIS for LEFT_PARENTHESIS, after version specifier\n    foo (=== )\n        ~^"),
+    ("foo=== ; python_version >= \"3\"", "Invalid requirement: Expected semicolon (after name with no version specifier) or end\n    foo=== ; python_version >= \"3\"\n       ^"),
+    ("foo>=1,===", "Invalid requirement: Expected comma (within version specifier), semicolon (after version specifier) or end\n    foo>=1,===\n       ~~~~^"),
+    ("foo===,>=1", "Invalid requirement: Invalid specifier: ==="),
+    ("foo===x,===", "Invalid requirement: Invalid specifier: ==="),
     ("foo\r", "Invalid requirement: Expected semicolon (after name with no version specifier) or end\n    foo\r\n       ^"),
     ("foo ==1 \n", "Invalid requirement: Expected comma (within version specifier), semicolon (after version specifier) or end\n    foo ==1 \n\n        ~~~~^"),
     ("foo>=1.0,\n<2", "Invalid requirement: Expected comma (within version specifier), semicolon (after version specifier) or end\n    foo>=1.0,\n<2\n       ~~~~~~^"),
@@ -187,6 +198,13 @@ _INVALID_REQUIREMENTS = [
     ("foo>=1.0 @ https://x", "Invalid requirement: Expected comma (within version specifier), semicolon (after version specifier) or end\n    foo>=1.0 @ https://x\n       ~~~~~~^"),
     ("foo (>=1.0) @ https://x", "Invalid requirement: Expected comma (within version specifier), semicolon (after version specifier) or end\n    foo (>=1.0) @ https://x\n        ~~~~~~~~^"),
     ("foo @ https://x @ y", "Invalid requirement: Expected semicolon (after URL and whitespace) or end\n    foo @ https://x @ y\n          ~~~~~~~~~~^"),
+    # Any whitespace ends a URL (packaging 26.4).
+    ("name @ https://example.com/name.whl\nevil==1", "Invalid requirement: Expected whitespace after URL\n    name @ https://example.com/name.whl\nevil==1\n                                       ^"),
+    ("name @ https://example.com/name.whl\revil==1", "Invalid requirement: Expected whitespace after URL\n    name @ https://example.com/name.whl\revil==1\n                                       ^"),
+    ("name @ https://example.com/na\302\240me.whl", "Invalid requirement: Expected whitespace after URL\n    name @ https://example.com/na\302\240me.whl\n                                 ^"),
+    ("name @ https://x\302\240; os_name == 'a'", "Invalid requirement: Expected whitespace after URL\n    name @ https://x\302\240; os_name == 'a'\n                    ^"),
+    # Nesting is limited like upstream (packaging 26.4).
+    ("name; " + "(" * 201 + "os_name == 'a'" + ")" * 201, "Invalid requirement: Marker expression is nested more than 200 levels deep"),
     # Empty or invalid markers.
     ("foo;", "Invalid requirement: Expected a marker variable or quoted string\n    foo;\n        ^"),
     ("foo ;", "Invalid requirement: Expected a marker variable or quoted string\n    foo ;\n         ^"),
@@ -333,13 +351,8 @@ def _test_parse_requirement_grammar_impl(env, _target):
     env.expect.that_str(req.req_str).equals("foo @ https://x/\303\240")
     env.expect.that_str(requirements.to_string(req)).equals("foo @ https://x/\303\240")
 
-    # `===` with an empty version is a valid specifier.
-    req = requirements.parse("foo===")
-    env.expect.that_str(req.specifier.specs[0].operator).equals("===")
-    env.expect.that_str(req.specifier.specs[0].version).equals("")
-
 def _test_parse_requirement_specifier_tokens_impl(env, _target):
-    # Expected values are from packaging 26.3.
+    # Expected values are from packaging 26.4.
     cases = [
         ("foo>=1!2.0", [(">=", "1!2.0")]),
         ("foo==1.0.*", [("==", "1.0.*")]),
@@ -356,6 +369,13 @@ def _test_parse_requirement_specifier_tokens_impl(env, _target):
         ("foo==V1.0", [("==", "V1.0")]),
         ("foo==1.0-1", [("==", "1.0-1")]),
         ("foo==1.0_post-1", [("==", "1.0_post-1")]),
+        # The list is split on commas first, so `===` ends at a comma.
+        ("foo===bar===", [("===", "bar===")]),
+        ("foo===abc,>= 1", [("===", "abc"), (">=", "1")]),
+        ("foo===abc, >=1", [("===", "abc"), (">=", "1")]),
+        ("foo===abc , != 1.0", [("===", "abc"), ("!=", "1.0")]),
+        ("foo (===abc,>= 1)", [("===", "abc"), (">=", "1")]),
+        ("foo===abc,>= 1 ; os_name == 'a'", [("===", "abc"), (">=", "1")]),
     ]
     for s, expected in cases:
         specs = requirements.parse(s).specifier.specs
@@ -393,8 +413,45 @@ def _test_parse_requirement_marker_str_impl(env, _target):
     for s, expected in cases:
         env.expect.where(req = s).that_str(requirements.parse(s).marker_str).equals(expected)
 
+def _test_requirement_replace_impl(env, _target):
+    # Expected values are `str(Requirement(...).__replace__(...))` (26.4).
+    req = requirements.parse("requests[security]>=2.0; python_version >= '3'")
+    cases = [
+        ({}, "requests[security]>=2.0; python_version >= \"3\""),
+        ({"name": "Flask"}, "Flask[security]>=2.0; python_version >= \"3\""),
+        ({"extras": ["b", "a", "a"]}, "requests[a,b]>=2.0; python_version >= \"3\""),
+        ({"specifier": "<3"}, "requests[security]<3; python_version >= \"3\""),
+        ({"specifier": ["<3", ">=1"]}, "requests[security]<3,>=1; python_version >= \"3\""),
+        ({"marker": None}, "requests[security]>=2.0"),
+        ({"marker": "os_name == 'nt'"}, "requests[security]>=2.0; os_name == \"nt\""),
+        (
+            {"url": "https://x", "specifier": ""},
+            "requests[security] @ https://x ; python_version >= \"3\"",
+        ),
+        (
+            {"url": "https://x", "specifier": None},
+            "requests[security] @ https://x ; python_version >= \"3\"",
+        ),
+        ({"specifier": None}, "requests[security]; python_version >= \"3\""),
+    ]
+    for kwargs, expected in cases:
+        got = requirements.replace(req, **kwargs)
+        env.expect.where(kwargs = kwargs).that_str(
+            requirements.to_string(got),
+        ).equals(expected)
+
+    # The result is parsed again, so the fields are normalized.
+    got = requirements.replace(req, name = "Foo_Bar", extras = ["X_y"])
+    env.expect.that_str(got.name).equals("foo-bar")
+    env.expect.that_collection(got.extras).contains_exactly(["x-y"])
+
+    # Removing the URL.
+    url_req = requirements.parse("foo @ https://x")
+    got = requirements.replace(url_req, url = "", specifier = ">=1")
+    env.expect.that_str(requirements.to_string(got)).equals("foo>=1")
+
 def _test_requirement_to_string_impl(env, _target):
-    # Expected values are `str(packaging.requirements.Requirement(...))` (26.3).
+    # Expected values are `str(packaging.requirements.Requirement(...))` (26.4).
     cases = [
         ("packaging", "packaging"),
         ("Foo_Bar[B,a,b]>=1;extra=='X_y'", "Foo_Bar[B,a,b]>=1; extra == \"x-y\""),
@@ -429,6 +486,21 @@ def requirements_test_suite(name):
         expect_failure_test(test_name, test_name + "_subject", message)
         invalid_test_names.append(test_name)
 
+    # A replaced field must not parse as more than itself (packaging 26.4).
+    test_name = name + "_replace_round_trip"
+    util.helper_target(
+        _invalid_requirement_subject_rule,
+        name = test_name + "_subject",
+        req_str = "foo>=1",
+        replace_name = "foo[bar]",
+    )
+    expect_failure_test(
+        test_name,
+        test_name + "_subject",
+        "Invalid requirement: Replacement fields do not round-trip: foo[bar]>=1",
+    )
+    invalid_test_names.append(test_name)
+
     unit_test_suite(
         name = name,
         tests = {
@@ -442,6 +514,7 @@ def requirements_test_suite(name):
             "test_parse_requirement_specifier_tokens": _test_parse_requirement_specifier_tokens_impl,
             "test_parse_requirement_marker_str": _test_parse_requirement_marker_str_impl,
             "test_parse_requirement_raw_names": _test_parse_requirement_raw_names_impl,
+            "test_requirement_replace": _test_requirement_replace_impl,
             "test_requirement_to_string": _test_requirement_to_string_impl,
         },
         extra_tests = invalid_test_names,
