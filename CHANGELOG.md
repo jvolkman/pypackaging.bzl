@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While the version is 0.x, breaking changes are released as minor versions.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-14
 
-Aligns the library with `pypa/packaging` 26.4.
+Aligns the library with `pypa/packaging` 26.4, adds the `ranges` module along
+with `markers.prepare_environment`, `markers.try_parse`, `markers.VARIABLES`,
+and `replace` helpers, and makes `markers.to_string` always round-trip.
 
 ### Breaking changes
 
@@ -25,56 +27,38 @@ Aligns the library with `pypa/packaging` 26.4.
 - `utils.parse_wheel_filename` rejects a build tag that contains a line feed
   (`pypa/packaging#1427`).
 
+### Added
+
+- `ranges` module porting `packaging.ranges.VersionRange` and `RangeRelation`
+  (with `prereleases=True` semantics), together with `specifiers.to_range` and
+  `specifiers.set_to_range`: `empty`, `full`, `singleton`, `from_bounds`,
+  `snap_bounds`, `union`, `intersection`, `complement`, `difference`,
+  `contains`, `filter`, `is_empty`, `is_subset`, `is_superset`, `is_disjoint`,
+  and `relation`.
+- `markers.prepare_environment(environment)` and
+  `markers.evaluate_prepared(markers, environment)` to reuse a prepared
+  environment across many marker evaluations (`pypa/packaging#1469`).
+- `markers.try_parse(marker_str)` returning `None` instead of failing on an
+  invalid marker.
+- `markers.VARIABLES`, the sorted tuple of canonical marker variable names.
+- `specifiers.parse_set` now also accepts a list or tuple of specifier strings
+  and structs, matching `SpecifierSet([...])` (`pypa/packaging#1485`).
+- `specifiers.replace(spec, operator, version)` and
+  `requirements.replace(req, name, url, extras, specifier, marker)`, matching
+  `Specifier.__replace__` and `Requirement.__replace__`
+  (`pypa/packaging#1377`).
+
+### Changed
+
+- `markers.to_string` escapes backslashes, newlines, carriage returns, and NUL
+  characters, and writes `"` as `\x22` when a value contains both quote
+  characters, instead of failing, so its output always round-trips.
+
 ### Fixed
 
 - `requirements.parse` parses the whole specifier list as a specifier set
   first, so an `===` version ends at a comma and `foo===abc,>= 1` is valid
   (`pypa/packaging#1531`).
-
-### Added
-
-- `markers.prepare_environment(environment)` and
-  `markers.evaluate_prepared(markers, environment)` evaluate many markers
-  against one environment without validating and normalizing it every time
-  (`pypa/packaging#1469`).
-- `markers.VARIABLES` is the sorted tuple of the canonical marker variable
-  names.
-- `markers.try_parse(marker_str)` returns `None` instead of failing on an
-  invalid marker.
-- `specifiers.to_range(spec)` and `specifiers.set_to_range(spec_set)` return
-  the set of versions that a specifier or a specifier set matches as a range,
-  like `to_range()` of `packaging` with `prereleases=True`, and the `ranges`
-  module has the functions of `packaging.ranges.VersionRange` to work with
-  them: `empty`, `full`, `singleton`, `union`, `intersection`, `complement`,
-  `difference`, `contains`, `filter`, `is_subset`, `is_superset`,
-  `is_disjoint` and `is_empty`.
-- `ranges.relation(version_range, other)` returns one of
-  `ranges.RangeRelation`: `EMPTY`, `SUBSET`, `DISJOINT` or `OVERLAPPING`,
-  like `VersionRange.relation()` of `packaging` 26.4, with one pass over the
-  ranges. `is_subset`, `is_superset` and `is_disjoint` use the same pass
-  instead of building the difference or the intersection.
-- `ranges.from_bounds(lower, upper, include_lower, include_upper)` makes the
-  range of the versions between two versions, like
-  `VersionRange.from_bounds()` of `packaging` 26.4.
-- `ranges.snap_bounds(version_range, versions)` narrows the bounds of a range
-  to the known versions that it contains, like `VersionRange.snap_bounds()`
-  of `packaging` 26.4.
-- `specifiers.parse_set` also takes a list or a tuple of specifier strings
-  and structs, like `SpecifierSet([...])` of `packaging` 26.4
-  (`pypa/packaging#1485`).
-- `specifiers.replace(spec, operator, version)` returns a specifier with the
-  given parts replaced, like `Specifier.__replace__` of `packaging` 26.4
-  (`pypa/packaging#1377`).
-- `requirements.replace(req, name, url, extras, specifier, marker)` returns a
-  requirement with the given fields replaced and parsed again, like
-  `Requirement.__replace__` of `packaging` 26.4 (`pypa/packaging#1377`).
-
-### Changed
-
-- `markers.to_string` escapes backslashes, newlines, carriage returns and NUL
-  characters, and writes `"` as `\x22` when a value contains both quote
-  characters, instead of failing, so that its output always parses to the same
-  marker.
 
 ## [0.4.1] - 2026-11-23
 
@@ -244,6 +228,7 @@ Tags and utilities:
 
 See the [GitHub releases](https://github.com/jvolkman/pypackaging.bzl/releases).
 
+[0.5.0]: https://github.com/jvolkman/pypackaging.bzl/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jvolkman/pypackaging.bzl/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jvolkman/pypackaging.bzl/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jvolkman/pypackaging.bzl/compare/v0.2.2...v0.3.0
